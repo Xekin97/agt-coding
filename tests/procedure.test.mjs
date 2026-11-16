@@ -60,6 +60,28 @@ test("legacy context is observational and never claims the gate passed", t => {
   assert.equal(gate.effectiveContext(f.root).ready, null); assert.equal(gate.assertDispatch(f.root), null);
   assert.equal(existsSync(join(f.root, gate.POLICY)), false);
 });
+test("a delivered terminal scope checks final materials without reconstructing discarded phase receipts", t => {
+  const f = fixture(t, { adopt: false });
+  const profile = JSON.parse(readFileSync(join(f.root, ".planning/agt/profile.yaml")));
+  profile.workflow.stages.at(-1).transitions = ["milestone-complete"];
+  profile.workflow.stages.push({ id: "milestone-complete", completion_policy: "terminal", transitions: [], allowed_roles: [], required_artifacts: [] });
+  const bytes = JSON.stringify(profile); f.write(".planning/agt/profile.yaml", bytes);
+  const manifest = readJson(join(f.root, ".planning/agt/project.yaml")); manifest.agt_base.profile.sha256 = createHash("sha256").update(bytes).digest("hex"); f.write(".planning/agt/project.yaml", manifest);
+  Object.assign(f.state, { stage: "milestone-complete", status: "complete", active_role: null, active_agent: null }); f.save();
+  f.write(".agt/delivery.json", { main_branch: "main" });
+  const materials = stageRoles.map(([stage]) => { const path = `.planning/milestones/M001/${stage}.md`; return { path, disposition: "current", sha256: createHash("sha256").update(readFileSync(join(f.root, path))).digest("hex") }; });
+  f.write(".agt/deliveries/M001/summary.json", { schema_version: 2, id: "M001", closed: true, materials });
+  f.write(".agt/deliveries/M001/integration.json", { id: "M001", method: "squash" });
+  for(const args of [["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "closed fixture"]]) {
+    const r = spawnSync("git", args, { cwd: f.root, encoding: "utf8" }); assert.equal(r.status, 0, r.stderr);
+  }
+  gate.adopt(f.root, { source: f.source("Adopt the procedure pilot.") });
+  assert.equal(gate.effectiveContext(f.root, { complete: true }).ready, true);
+  assert.equal(gate.effectiveContext(f.root).ready, false);
+  assert.equal(existsSync(join(f.root, ".planning/workflow/gates.json")), false);
+  f.write(materials[0].path, "unexpected change");
+  assert.equal(gate.effectiveContext(f.root, { complete: true }).ready, false);
+});
 test("explicit historical baseline imports only preceding stages and never invents runtime receipts", t => {
   const f = fixture(t, { adopt: false }); f.activate("uiux-design");
   const baseline = { scope: f.scope, stages: [{ id: "LEGACY-PRODUCT", stage: "product-planning", source: f.source("Accept the whole product-planning stage for M001."), evidence: [".planning/milestones/M001/product-planning.md"] }] };

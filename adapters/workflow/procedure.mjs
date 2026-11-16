@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { assert, inside, readJson, readYaml, resolveContext } from "../workstreams/context.mjs";
+import { assert, git, inside, readJson, readYaml, resolveContext } from "../workstreams/context.mjs";
+import { validateSummary } from "../delivery/delivery.mjs";
 
 export const POLICY = ".planning/agt/procedure.json";
 const hash = value => createHash("sha256").update(value).digest("hex");
@@ -150,6 +151,21 @@ function inspect(c, { complete = false } = {}) {
   const stage = stages[index], problems = [], approvals = [];
   const attempt = fn => { try { return fn(); } catch (error) { problems.push(error.message); return null; } };
   const terminal = stage.completion_policy === "terminal";
+  const integration = `.agt/deliveries/${c.scope.task}/integration.json`;
+  if (terminal && !c.scope.workstream && c.state.status === "complete" && existsSync(inside(c.root, integration))) {
+    attempt(() => sourceSnapshot(c.root, c.policy.adoption_source));
+    const result = attempt(() => {
+      const { summary } = validateSummary(c.root, c.scope.task), receipt = readJson(inside(c.root, integration));
+      const target = readJson(inside(c.root, ".agt/delivery.json")).main_branch ?? "main";
+      assert(summary.closed === true && receipt.id === c.scope.task && receipt.method === "squash", "Invalid closed delivery receipt");
+      assert(git(c.root, ["show", `refs/heads/${target}:${integration}`], true) === readFileSync(inside(c.root, integration), "utf8").trimEnd(), "Closed delivery is not recorded on main");
+      return { summary: `.agt/deliveries/${c.scope.task}/summary.json`, integration };
+    });
+    return { profile: `${profile.id}@${profile.version}`, scope: c.scope, stage: stage.id, status: c.state.status,
+      active_role: null, active_agent: null, enforced: true, ready: complete && problems.length === 0,
+      problems, pending: [], role_obligations: [], required_roles: [], closed_delivery: result,
+      notice: "Closed delivery uses final accepted materials; no discarded execution-stage receipts are reconstructed. Dispatch requires an authorized active task." };
+  }
   const grant = terminal ? null : attempt(() => activeGrant(c, stage.id));
   attempt(() => sourceSnapshot(c.root, c.policy.adoption_source));
   if (!complete) {
