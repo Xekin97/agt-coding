@@ -3,6 +3,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, u
 import { dirname, isAbsolute } from "node:path";
 import { hostname } from "node:os";
 import { inside } from "../workstreams/context.mjs";
+import { assertDispatch, assertFreshDispatch } from "../workflow/procedure.mjs";
 
 const ROOT = ".planning/agt/model-runs";
 const assert = (ok, message) => { if (!ok) throw Error(message); };
@@ -62,9 +63,25 @@ export function reserveRun(project, { packet, context, route, lock_hash, prompt_
   return mutate(project, packet.task_id, previous => {
     const history = taskHistory(project, packet, context, route.task);
     assert(history.failures === route.failures, "Failure history changed; resolve again before dispatch");
+    const guard = context.mode === "stage" ? assertDispatch(project) : null;
+    if (guard) assert(guard.active_role === route.role && guard.stage === route.stage && (guard.scope.workstream ?? guard.scope.task) === context.id, "Dispatch context no longer matches the workflow");
     const run = previous ?? { schema_version: 1, task_id: packet.task_id, identity: identity(packet, context, route.task), context, attempts: [], created_at: now() };
     run.attempts.push({ number: run.attempts.length + 1, mode, route, risk_reason: packet.risk_reason, lock_hash, prompt_hash,
-      started_at: now(), outcome: null, execution: "pending", runtime_id: null, actual_model: "not_observed", usage: null });
+      started_at: now(), outcome: null, execution: "pending", runtime_id: null, actual_model: "not_observed", usage: null,
+      ...(guard ? { procedure_fingerprint: guard.fingerprint, procedure_basis: guard.basis, procedure_scope: guard.scope } : {}) });
+    return run;
+  });
+}
+export function recordStarted(project, id, { attempt, runtime_id }) {
+  return mutate(project, id, run => {
+    assert(run, "Unknown model task");
+    const a = run.attempts.at(-1);
+    assert(a.number === attempt && !a.outcome && a.mode === "native", "Only the current native attempt can be started");
+    assert(text(runtime_id), "Actual host runtime_id is required");
+    if (a.procedure_fingerprint) assertFreshDispatch(project, a.procedure_fingerprint);
+    if (a.execution === "running" && a.runtime_id === runtime_id) return run;
+    assert(a.execution === "pending" && !a.runtime_id, "Attempt already started; cannot change runtime identity");
+    Object.assign(a, { execution: "running", runtime_id, launched_at: now() });
     return run;
   });
 }
@@ -151,6 +168,10 @@ export function recordOutcome(project, id, receipt) {
       a.runtime_evidence = { path: receipt.runtime_log, sha256: hash(bytes) };
     }
     if (receipt.outcome === "pass") {
+      if (a.procedure_fingerprint) {
+        assertFreshDispatch(project, a.procedure_fingerprint);
+        if (a.mode === "native") assert(a.execution === "running", "Record the actual native start before accepting this attempt");
+      }
       assert(!a.observation_error, "Runtime observation failed; cannot claim a compliant pass");
       assert(a.exit_code === undefined || a.exit_code === 0, "Failed process cannot be accepted; classify and retry");
       if (a.mode === "cli") assert(a.execution === "completed_needs_review" && a.exit_code === 0, "CLI execution must complete successfully before acceptance");
@@ -169,6 +190,7 @@ export function runSummary(run) {
     number: a.number, mode: a.mode, task: a.route.task, tier: a.route.tier, requested_model: a.route.model,
     requested_effort: a.route.effort, risk: a.route.risk, risk_reason: a.risk_reason, outcome: a.outcome,
     execution: a.execution, exit_code: a.exit_code, runtime_id: a.runtime_id, actual_model: a.actual_model, actual_effort: a.actual_effort ?? null,
+    procedure_fingerprint: a.procedure_fingerprint,
     model_observation: a.model_observation ?? "not_observed", observation_error: a.observation_error,
     usage: a.usage, usage_scope: a.usage_scope ?? "unknown", summary: a.summary, evidence: a.evidence,
   })) };

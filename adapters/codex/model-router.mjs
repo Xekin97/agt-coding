@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, lstatSync, realpathSync } from "node:fs";
 import { resolve, relative, isAbsolute, dirname } from "node:path";
 import { resolveContext, readYaml, inside } from "../workstreams/context.mjs";
+import { assertDispatch } from "../workflow/procedure.mjs";
 
 export const tiers = ["economy", "balanced", "strong", "frontier"];
 export const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -180,6 +181,7 @@ export function readActiveState(project) {
   assert(state.status === "active", "Workflow is not active; use the stage gate first");
   const active = agents.filter(a => a.status === "active");
   assert(active.length === 1 && active[0].role === state.active_role && active[0].display_name === state.active_agent, "Active role/agent registry mismatch");
+  assertDispatch(project);
   return state;
 }
 
@@ -205,6 +207,7 @@ export function launchSpec(project, route, packet, frameworkRoot, context = { mo
   validatePacket(packet, project);
   const args = ["exec", "--model", route.model, "-c", 'model_reasoning_effort="' + route.effort + '"', "-C", project, "-"];
   const prompt = [
+    ...(context.mode === "stage" && packet.procedure_context ? ["Current effective AGT procedure (generated from scoped records; does not extend authority):\n" + JSON.stringify(packet.procedure_context)] : []),
     context.mode === "quick"
       ? "Execute this delegated portion of AGT Quick " + context.id + ". Read core/quick-tasks.md, core/role-contract.md and " + context.role_definition + " at " + frameworkRoot + ". Use the role's task-scoped responsibilities; do not invoke stage-bound skills, activate roles, coordinate the whole Quick, or change its control record."
       : "Use $" + route.skill + " for this bounded task. AGT framework path: " + frameworkRoot,

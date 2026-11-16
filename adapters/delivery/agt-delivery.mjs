@@ -4,10 +4,11 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { assert, git } from "../workstreams/context.mjs";
 import * as delivery from "./delivery.mjs";
+import { cleanupResource, resourceInventory, retainResource } from "./resources.mjs";
 
 const help = `agt-delivery <command> --project PATH [options]
   init --input FILE                  Adopt schema 2 branch planning; preserves tracked planning
-  start --id UNIT --path NEW_PATH --approval SOURCE [--predecessor M001]
+  start --id UNIT [--path NEW_PATH] --approval SOURCE [--predecessor M001] [--purpose TEXT]
                                     Create milestone/Quick branch and worktree from main
   inventory --id UNIT [--input FILE] List this unit's current files; does not classify or delete
   review --id UNIT --input FILE      Record current/unknown owner-reviewed materials after cleanup
@@ -23,6 +24,12 @@ const help = `agt-delivery <command> --project PATH [options]
                                     Prepare a squash candidate from an accepted parent branch
   verify --id UNIT --input FILE      Run explicit check argv arrays against the exact candidate
   finish --id UNIT                   Update main only after fresh successful candidate checks
+  resources [--id UNIT]              Read-only worktree purposes, delivery proof and cleanup obligations
+  cleanup --path PATH               Preview one worktree; removal requires --apply,
+                                    --expected-head SHA and --expected-main SHA from the preview
+  retain --path PATH --reason TEXT --until CONDITION --owner NAME
+                                    Record why a delivery worktree must remain
+  release-retention --path PATH      Clear a retention decision; does not delete the worktree
   extract --id UNIT --destination PATH
                                     Explicit read-only legacy archive recovery only
 UNIT is M001, Q001-slug, M001-child or Q001-parent--child.
@@ -35,6 +42,8 @@ try {
     project: { type: "string" }, id: { type: "string" }, input: { type: "string" }, base: { type: "string" },
     staged: { type: "boolean" }, path: { type: "string" }, destination: { type: "string" }, predecessor: { type: "string" },
     child: { type: "string" }, reason: { type: "string" }, approval: { type: "string" }, maintenance: { type: "string" }, help: { type: "boolean" },
+    purpose: { type: "string" }, until: { type: "string" }, owner: { type: "string" }, apply: { type: "boolean" },
+    "expected-head": { type: "string" }, "expected-main": { type: "string" },
   } });
   if (v.help || !positionals.length) process.stdout.write(help + "\n");
   else {
@@ -55,6 +64,9 @@ try {
     else if (command === "prepare") result = delivery.prepare(root, { id: v.id, maintenance });
     else if (command === "verify") result = delivery.verify(root, { id: v.id, ...input() });
     else if (command === "finish") result = delivery.finish(root, { id: v.id });
+    else if (command === "resources") result = resourceInventory(root, { id: v.id });
+    else if (command === "cleanup") result = cleanupResource(root, { path: v.path, apply: !!v.apply, expectedHead: v["expected-head"], expectedMain: v["expected-main"] });
+    else if (command === "retain" || command === "release-retention") result = retainResource(root, { ...v, release: command === "release-retention" });
     else if (command === "extract") { assert(v.destination, "--destination is required"); result = delivery.extract(root, v.id, v.destination); }
     else throw Error(`Unknown command: ${command}`);
     process.stdout.write(JSON.stringify(result, null, 2) + "\n");

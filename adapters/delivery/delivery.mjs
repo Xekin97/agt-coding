@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, lstatSync, readlinkSync, unlinkSync, openSync, closeSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { assert, git, inside, safePath, readJson, readYaml, worktrees, inheritedWorkstreamStatus } from "../workstreams/context.mjs";
+import { registerResource, resourceInventory } from "./resources.mjs";
 
 export const POLICY = ".agt/delivery.json";
 export const ARCHIVES = ".agt/deliveries";
@@ -229,9 +230,11 @@ export function checkGit(root, { staged = false, base, ref = "HEAD", maintenance
   return { pass: true, scope: staged ? "index" : ref, baseline, deliveries: ids.length, planning_storage: "branch" };
 }
 function parentBranch(id) { unitRoot(id); assert(/^M\d+$/.test(id) || (/^Q\d+-/.test(id) && !id.includes("--")), "Final delivery requires a milestone or independent Quick"); return id.startsWith("M") ? `milestone/${id}` : `quick/${id}`; }
-export function start(root, { id, path, predecessor = null, approval }) {
+export function start(root, { id, path, predecessor = null, approval, purpose }) {
   const p = branchPolicy(root), main = p.main_branch || "main", name = parentBranch(id);
-  assert(nonempty(approval) && path, "Record start authorization and a new worktree path");
+  assert(nonempty(approval), "Record start authorization");
+  const checkouts = worktrees(root), anchor = checkouts.find(w => w.branch === main)?.path ?? checkouts[0].path;
+  path ??= resolve(anchor, "..", ".agt-worktrees", basename(anchor), id.startsWith("M") ? "milestones" : "quick", id);
   assert(!existsSync(resolve(path)), "Worktree destination already exists");
   const base = git(root, ["rev-parse", `refs/heads/${main}`]);
   assert(!summaries(root, main).some(s => s.id === id), "This delivery is already closed; use a new ID");
@@ -242,6 +245,7 @@ export function start(root, { id, path, predecessor = null, approval }) {
   if (predecessor) assert(summaries(root, main).some(s => s.id === predecessor), `Predecessor is not closed on ${main}: ${predecessor}`);
   assert(!git(root, ["show-ref", "--verify", `refs/heads/${name}`], true), "Delivery branch already exists; resume it");
   git(root, ["worktree", "add", "-b", name, resolve(path), base]);
+  registerResource(root, { id, path, kind: "source", branch: name, purpose: purpose ?? id });
   const record = { schema_version: 2, id, branch: name, parent_branch: main, base_commit: base, predecessor, authorization: approval };
   write(inside(resolve(path), `${unitRoot(id)}/branch.json`), record);
   return { ...record, worktree: resolve(path), next: "Commit the scoped branch record with its task setup; do not modify predecessor documents." };
@@ -333,6 +337,7 @@ export function prepare(root, { id, maintenance }) {
   if (old?.source_commit === sourceCommit && old.target_commit === targetCommit && existsSync(old.worktree)) { checkFresh(root, old); return old; }
   const path = resolve(localDirectory(root), "candidates", `${id}-${randomUUID()}`);
   git(root, ["worktree", "add", "--detach", path, targetCommit]);
+  registerResource(root, { id, path, kind: "candidate", purpose: `Squash verification for ${id}` });
   const result = spawnSync("git", ["merge", "--squash", "--no-commit", "--quiet", "--no-stat", sourceCommit], { cwd: path, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   assert(result.status === 0, `Squash preparation failed; candidate retained at ${path}: ${result.error?.message || `exit ${result.status}`}${result.signal ? ` (${result.signal})` : ""}\n${[result.stderr, result.stdout].filter(Boolean).join("\n").slice(-4000)}`);
   // Live workstream binding belongs to the parent branch, never to main.
@@ -348,6 +353,7 @@ export function prepare(root, { id, maintenance }) {
   assertFinalPlanningScope(path, id, targetCommit, root, maintenance);
   git(path, ["commit", "-m", `deliver: ${id}`]);
   const job = { schema_version: 2, id, source_branch: source, source_commit: sourceCommit, target_branch: target, target_commit: targetCommit, worktree: path, candidate_commit: head(path), status: "prepared", maintenance: maintenance || null };
+  registerResource(root, { id, path, kind: "candidate", head: job.candidate_commit });
   // Check candidate contents against the exact target. Scoped remediation is checked on the source branch above.
   for (const delivery of summaries(path, "HEAD")) validateSummary(path, delivery.id);
   write(jobPath(root, id), job); return job;
@@ -372,7 +378,7 @@ export function finish(root, { id }) {
     const job = readJson(jobPath(root, id));
     // A process may stop after the main update but before saving its local receipt.
     if (["publishing", "delivered"].includes(job.status) && git(root, ["merge-base", "--is-ancestor", job.candidate_commit, job.target_branch], true) !== null) {
-      Object.assign(job, { status: "delivered", delivery_commit: job.candidate_commit }); write(jobPath(root, id), job); return job;
+      Object.assign(job, { status: "delivered", delivery_commit: job.candidate_commit }); write(jobPath(root, id), job); return withResourceCloseout(root, job);
     }
     checkFresh(root, job);
     assert(["verified", "publishing"].includes(job.status) && job.verification?.candidate_commit === job.candidate_commit, "Successful checks for this exact candidate are required");
@@ -382,8 +388,16 @@ export function finish(root, { id }) {
     assert(git(root, ["rev-parse", `refs/heads/${job.target_branch}`]) === job.target_commit, "Main changed before update; prepare and verify again");
     if (target) git(target.path, ["merge", "--ff-only", job.candidate_commit]);
     else git(root, ["update-ref", `refs/heads/${job.target_branch}`, job.candidate_commit, job.target_commit]);
-    Object.assign(job, { status: "delivered", delivery_commit: job.candidate_commit }); write(jobPath(root, id), job); return job;
+    Object.assign(job, { status: "delivered", delivery_commit: job.candidate_commit }); write(jobPath(root, id), job); return withResourceCloseout(root, job);
   } finally { closeSync(lock); unlinkSync(lockPath); }
+}
+function withResourceCloseout(root, job) {
+  // This is a fresh projection, not a second mutable delivery status.
+  let items;
+  try { items = resourceInventory(root, { id: job.id }).worktrees; }
+  catch (error) { return { ...job, resource_closeout: { status: "inspection_required", error: error.message } }; }
+  return { ...job, resource_closeout: { status: items.length ? "review_required" : "complete", remaining: items.map(({ path, kind, reasons, retention }) => ({ path, kind, reasons, retention })),
+    next: "Inspect resources; remove eligible worktrees from another checkout or record a concrete retention condition." } };
 }
 
 // One-time, explicitly scoped cleanup of already accepted legacy milestones.

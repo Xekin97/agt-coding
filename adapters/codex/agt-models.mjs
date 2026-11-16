@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import { readJson, validatePolicy, validateCatalog, validateLock, validatePacket, discoverModels, resolveRoute, makeLock, writeNewLock, checkUpdates, readActiveState, launchSpec } from "./model-router.mjs";
 import { modelTaskContext } from "../quick/quick-tasks.mjs";
 import { git, inside, resolveContext } from "../workstreams/context.mjs";
-import { readRun, runPath, runSummary, taskHistory, reserveRun, recordExecution, recordOutcome, runtimeObservation } from "./model-execution.mjs";
+import { readRun, runPath, runSummary, taskHistory, reserveRun, recordStarted, recordExecution, recordOutcome, runtimeObservation } from "./model-execution.mjs";
+import { assertDispatch, assertFreshDispatch } from "../workflow/procedure.mjs";
 
 const frameworkRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const help = [
@@ -18,6 +19,7 @@ const help = [
   "launch --project DIR --lock FILE --packet FILE --task T [--quick QID --role ROLE] [--run]",
   "dispatch --project DIR --lock FILE --packet FILE --task T [--quick QID --role ROLE]",
   "record --project DIR --task-id ID --receipt FILE",
+  "started --project DIR --task-id ID --receipt FILE   Record {attempt,runtime_id} from the host",
   "status --project DIR --task-id ID",
   "Common: --policy FILE, --inventory FILE (offline resolve/lock/check only), --codex PATH",
   "launch defaults to read-only dry-run. --run records and starts a new CLI session.",
@@ -32,7 +34,7 @@ function parse(argv) {
     catalog: ["codex"], resolve: ["policy", "inventory", "codex", "lock", "stage", "role", "task", "risk", "failures"],
     lock: ["policy", "inventory", "codex", "output", "approval"], "check-updates": ["policy", "inventory", "codex", "lock"],
     launch: [...executionOptions, "failures", "run"], dispatch: executionOptions,
-    status: ["project", "task-id"], record: ["project", "task-id", "receipt"]
+    status: ["project", "task-id"], record: ["project", "task-id", "receipt"], started: ["project", "task-id", "receipt"]
   };
   if (!command || ["help", "--help", "-h"].includes(command)) return { command: "help", options: {} };
   if (!Object.hasOwn(allowed, command)) throw Error("Unknown command; see --help");
@@ -49,6 +51,7 @@ const output = data => console.log(JSON.stringify(data, null, 2));
 // Scope validation, packet paths, ledger paths and execution must share one root.
 const projectRoot = path => realpathSync(git(resolve(path), ["rev-parse", "--show-toplevel"], true) || resolve(path));
 async function execute(binary, spec, project, packet, run) {
+  if (run.attempts.at(-1).procedure_fingerprint) assertFreshDispatch(project, run.attempts.at(-1).procedure_fingerprint);
   const attempt = run.attempts.at(-1).number, prefix = runPath(project, packet.task_id).replace(/\.json$/, `-${attempt}`);
   const events = `${prefix}.events.jsonl`, errors = `${prefix}.stderr.log`;
   writeFileSync(events, "", { mode: 0o600, flag: "wx" });
@@ -78,9 +81,9 @@ async function main() {
   const { command, options: o } = parse(process.argv.slice(2));
   if (command === "help") { console.log(help); return; }
   const required = key => { if (!o[key]) throw Error("--" + key + " is required"); return o[key]; };
-  if (["record", "status"].includes(command)) {
+  if (["record", "status", "started"].includes(command)) {
     const project = projectRoot(required("project")), id = required("task-id");
-    output(runSummary(command === "record" ? recordOutcome(project, id, readJson(resolve(required("receipt")))) : readRun(project, id)));
+    output(runSummary(command === "record" ? recordOutcome(project, id, readJson(resolve(required("receipt")))) : command === "started" ? recordStarted(project, id, readJson(resolve(required("receipt")))) : readRun(project, id)));
     return;
   }
   if (command === "resolve") { required("stage"); required("role"); }
@@ -122,7 +125,11 @@ async function main() {
   stage ??= effective.roles[role]?.stage;
   const route = resolveRoute(effective, catalog, { stage, role, task: o.task, risk: packet.risk, failures: history?.failures ?? Number(o.failures ?? 0) });
   if (route.mode === "tool") { output({ route, context, note: "Run the approved command directly and retain evidence in the task; no agent is started or model attempt consumed." }); return; }
-  const taskPacket = { ...packet, ...(history ? { prior_attempts: history.prior_attempts } : {}) };
+  // Context is generated here, never trusted from an incoming task packet.
+  const guard = context.mode === "stage" ? assertDispatch(project) : null;
+  const { procedure_context: ignoredContext, ...originalPacket } = packet;
+  const taskPacket = { ...originalPacket, ...(history ? { prior_attempts: history.prior_attempts } : {}),
+    ...(guard ? { procedure_context: guard } : {}) };
   const spec = launchSpec(project, route, taskPacket, frameworkRoot, context);
   if (command === "launch" && !o.run) {
     output({ mode: "dry-run", context, route, updates: update, command: [binary, ...spec.args], prompt_hash: spec.prompt_hash,
@@ -132,7 +139,7 @@ async function main() {
   if (command === "dispatch") {
     output({ mode: "native-dispatch", task_id: packet.task_id, attempt: run.attempts.at(-1).number, context, route, updates: update,
       spawn: { task_name: packet.task_id.toLowerCase().replaceAll("-", "_") + "_a" + run.attempts.at(-1).number, agent_type: "default", fork_turns: "none", model: route.model, reasoning_effort: route.effort, message: spec.prompt },
-      actual_model: "not_observed", next: "Host executes these spawn arguments, waits for the result and calls record with the actual runtime_id and evidence. A packet is not an executed task." });
+      actual_model: "not_observed", next: "Host executes these spawn arguments, calls started with the returned runtime_id, then waits and calls record with evidence. A packet is not an executed task." });
   } else await execute(binary, spec, project, packet, run);
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

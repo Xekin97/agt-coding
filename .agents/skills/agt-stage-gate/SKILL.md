@@ -1,11 +1,11 @@
 ---
 name: agt-stage-gate
-description: Handle an explicit agt-coding role activation, stage submission, approval, transition, recovery, or rollback without summarizing or replacing specialist work.
+description: Check AGT role activation, stage acceptance, transitions and recovery when requested or needed within an already-authorized workflow.
 ---
 
-# Run the explicit stage gate
+# Run the stage gate
 
-Use this Skill only when the user explicitly requests role activation or switching, stage submission, approval, transition, recovery, or rollback.
+Use this Skill for requested stage operations and for required checks while carrying out an already-authorized workflow. Reuse the recorded authorization for its exact scope; invocation alone grants no new transition or acceptance.
 
 A bounded fix or small enhancement can use the adopted [Quick workflow](../../../core/quick-tasks.md) without a milestone transition. Do not force role activation or a new milestone solely because the current milestone is complete. Quick status belongs to its task record; this gate continues to own milestone transitions.
 
@@ -18,6 +18,8 @@ Before acting, read these files completely:
 First resolve the product worktree with `node <framework>/adapters/workstreams/agt-workstream.mjs context --project <product-worktree>`. Use its scoped state, registry, history and artifact paths. When the resolved mode is `workstream`, follow [workstreams](../../../core/workstreams.md) and hold the requirement writer lease before writes; never fall back to project state on a binding error.
 
 Load product inputs using [context reading](../../../core/role-contract.md#context-reading): start with current entry points, then read applicable requirements, constraints and dependencies; retrieve history by ID when needed.
+
+For projects adopting [procedure receipts](../../../core/procedure.md), read `agt-workflow context` at recovery/handoff, and run `agt-workflow check --complete` before a forward stage transition. Reconcile unfinished role executions before declaring completion. Missing receipts are not evidence of approval; legacy projects remain on their pinned contract.
 
 Run `validators/validate-agent-name.sh <name>` from the framework root when validating a name; read its source only when diagnosing a failure.
 
@@ -49,6 +51,6 @@ Never combine role activation with a stage transition unless the user explicitly
 6. If conditions pass, show the single proposed target transition and ask for final user confirmation unless it was already unambiguously provided for that exact transition.
 7. Update state and history only within the verified authorization scope. Continuous execution still checks each transition; a scoped acceptance or terminal state does not authorize milestone closeout or a new milestone.
 8. Before activating any role, require or assign a unique semantic display name, validate it with `validators/validate-agent-name.sh`, check registry uniqueness, record it in the agent registry and state, and map it to a restricted runtime name only when Codex requires it.
-9. Report the next active role with its semantic name and stop; do not perform that role's professional work.
+9. Report the next active role with its semantic name and return control to the coordinator. If continuing is already authorized, the coordinator invokes that responsibility and collects actual execution evidence; the gate does not perform specialist work or require another confirmation of the same scope.
 
 For adopted [branch delivery](../../../core/delivery.md), retain normal acceptance authority and commit scoped state/current planning on the development branch. After terminal acceptance, hand semantic closeout to the delivery owner; workstream accept saves final retained content and a readable summary. Parent delivery squashes into main and closes the milestone read-only. Delivery is task-scoped and does not require a fake milestone role activation.

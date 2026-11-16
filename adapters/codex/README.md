@@ -72,6 +72,15 @@ node adapters/codex/agt-models.mjs status --project ../project --task-id TASK-00
 
 ## 回执、失败与运行观测
 
+采用[当前规则与执行回执试点](../../core/procedure.md)后，阶段 `launch/dispatch` 还会校验范围授权、上游接受和当前阻塞，并生成有效上下文。原生宿主返回真实 ID 后、等待完成前，写入 `{"attempt":1,"runtime_id":"实际 ID"}` 并登记：
+
+```bash
+node adapters/codex/agt-models.mjs started --project ../project \
+  --task-id TASK-001 --receipt ../project/.planning/started.json
+```
+
+随后等待结果、核对产物，再运行下述 `record`。同一启动回执可重试；不同 runtime ID 不能覆盖。仅生成派发参数不能通过接受校验；旧项目和独立 Quick 继续沿用已有协议。恢复时 `agt-workflow context` 显示未履行的启动/结果义务。
+
 协调者依据产物和验收证据判定结果。回执示例（使用真实文件、尝试号和运行 ID）：
 
 ```json

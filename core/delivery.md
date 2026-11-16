@@ -67,6 +67,27 @@
 - Git 提交恢复活动资料；未提交修改仍需正常保存，不声称已自动备份。清理 worktree 前检查未保存、忽略和未集成内容，不使用 force/reset/clean 隐藏工作。
 - 不用无范围 `git add .`，不混入他人工作，不为写回自身 SHA 反复提交。不自动推送、发布或部署；这些行为沿用用户已有授权和部署策略。
 
+## 资源收尾
+
+新 `start` 可省略 `--path`，默认创建在主 checkout 同级的 `.agt-worktrees/<仓库名>/milestones|quick/<任务ID>`；从任务 worktree 调用也使用同一仓库锚点。`--purpose` 写明用途，未提供时以任务 ID 作为最低限度标识。显式路径保持可用。候选仍位于 Git common directory 的 `agt-delivery/candidates/`，创建时登记所属任务及用途。
+
+资源生命周期记录保存在同一 Git common directory 的 `agt-delivery/resources/`。交付 `finish` 返回 `resource_closeout`：代码已交付与目录已处理分别表达，尚有目录则列出收尾义务。它是即时查询结果，不是另一份手工维护的交付状态。
+
+```bash
+node adapters/delivery/agt-delivery.mjs resources --project ../product --id Q001-slug
+node adapters/delivery/agt-delivery.mjs cleanup --project ../product --path /exact/worktree
+node adapters/delivery/agt-delivery.mjs cleanup --project ../product --path /exact/worktree \
+  --apply --expected-head REVIEWED_HEAD --expected-main REVIEWED_MAIN
+```
+
+默认只预览；已有授权包含该任务资源清理时，可依据预览继续执行，无需再问同一权限。执行必须从另一个 checkout 发起。工具重新检查精确 source/main 版本、main 上的封闭摘要及 squash 接受记录；不把 squash 源分支“不是 main 祖先”误认作未交付。候选还需证明其提交已进入 main。
+
+main、调用者所在目录、未知用途、缺失/锁定目录、未提交或未跟踪文件、忽略文件、writer lease、未结案代理任务均阻止删除。工具不使用 force，不删除分支。删除前写意图，删除后写回执；中断后重试先核对实际 Git 注册与路径状态，避免重复副作用。
+
+需保留的 UAT/运行目录用 `retain --path PATH --reason REASON --until CONDITION --owner NAME` 记录释放条件；条件满足后 `release-retention --path PATH` 仅解除保留，再重新预览清理。未知目录不靠名字猜测归属或批量删除。资源检查不能识别所有外部进程；开发服务器、用户 UAT 等必须主动登记保留。
+
+一次查询仅覆盖一个 Git common directory。独立克隆（如 ai-en 的 beta10）须分别检查；源提交不在当前仓库、分支/提交不匹配的旧目录保持保留。旧目录可从分支与本地交付记录推断候选归属，但不会自动改名、移动或删除。
+
 <a id="产品工程输入边界"></a>
 
 ## 工程输入
